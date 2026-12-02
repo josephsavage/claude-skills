@@ -2,6 +2,7 @@
 name: "pr-review-expert"
 description: "Orchestrated pull request review. Maps the PR's shape, runs /code-review high and /adversarial-reviewer as subagents, checks the diff against the project's own standards, executes the PR's tests, migrations, and deployment steps against production-state data, validates every finding against the code, discards weak findings, and reports a PR strength assessment with a fix / pending / ignore recommendation per finding. Use when the user asks to review a pull request, a branch, or a diff."
 argument-hint: "[PR number | branch name | empty for the current branch]"
+effort: high
 ---
 
 # PR Review Expert
@@ -134,9 +135,9 @@ and `DIFF_FILE`.
 ## Phase 2 — Launch the adversarial reviewer (background)
 
 Launch this agent immediately after Phase 1. Use the Agent tool with
-`subagent_type: general-purpose` and `run_in_background: true`. The
-adversarial-reviewer skill needs no subagents, so the background tool set is
-sufficient.
+`subagent_type: general-purpose`, `model: "sonnet"` and
+`run_in_background: true`. The adversarial-reviewer skill needs no subagents, so
+the background tool set is sufficient.
 
 Prompt:
 
@@ -237,6 +238,12 @@ restore, a test suite) in the background, and continue Phase 3 while it runs.
 Use the full commands that S7 records. Never substitute a shorthand the project
 marks unavailable.
 
+Redirect every command whose output exceeds about 50 lines to a file in the
+scratchpad directory. Read only the lines the step needs: the summary line, each
+failure block, and the fingerprints. A full test suite's output costs more
+context than this phase reads from it. Keep each file path, because Phase 4e
+cites the output lines as evidence.
+
 ### 4a. Prepare the environment
 
 1. **Run the code at `HEAD_SHA`.** When the project's containers mount the user's
@@ -296,9 +303,11 @@ record.
 
 ## Phase 5 — Run /code-review high (foreground)
 
-Use the Agent tool with `subagent_type: general-purpose` and
+Use the Agent tool with `subagent_type: general-purpose`, `model: "sonnet"` and
 `run_in_background: false`. A foreground subagent keeps the Agent tool, so
-`/code-review` can run its own subagents.
+`/code-review` can run its own subagents. Those nested reviewers inherit
+`sonnet` from this subagent, because a subagent without an explicit model
+inherits its parent's model.
 
 Prompt:
 

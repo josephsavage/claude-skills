@@ -1,6 +1,6 @@
 ---
 name: "pr-review-expert"
-description: "Orchestrated pull request review. Maps the PR's shape, runs /code-review high and /adversarial-reviewer as subagents, checks the diff against the project's own standards, executes the PR's tests, migrations, and deployment steps against production-state data, validates every finding against the code, discards weak findings, and reports a PR strength assessment with a fix / pending / ignore recommendation per finding. Use when the user asks to review a pull request, a branch, or a diff."
+description: "Orchestrated pull request review. Maps the PR's shape, runs /code-review high and /adversarial-reviewer as subagents, checks the diff against the project's own standards, executes the PR's tests, migrations, and deployment steps against production-state data, validates every finding against the code, discards weak findings, and writes a PR strength assessment with a fix / pending / ignore recommendation per finding to a findings file that a later session can act on. Use when the user asks to review a pull request, a branch, or a diff."
 argument-hint: "[PR number | branch name | empty for the current branch]"
 effort: high
 ---
@@ -8,9 +8,14 @@ effort: high
 # PR Review Expert
 
 The session that loads this skill is the **orchestrator**. The orchestrator maps
-the PR, runs two reviewer subagents, runs its own project-standards pass,
-executes the PR, and validates every candidate finding. Only the orchestrator
-writes the report.
+the PR, runs three Sonnet subagents (two reviewers and the project-standards
+pass), executes the PR, and validates every candidate finding. Only the
+orchestrator writes the findings file.
+
+The orchestrator runs on the session's model, and every turn re-reads its whole
+context. Keep bulk reading in the subagents. The orchestrator reads the diff, the
+execution output it cites, and the lines and doc sections that each candidate
+cites.
 
 A review that only reads code accepts the author's test results, migration
 results, and deployment claims secondhand. This skill runs them.
@@ -22,8 +27,10 @@ Target: `$ARGUMENTS`
 1. **Evidence or discard.** A finding reaches the report only with a `file:line`
    at the PR head, lines the orchestrator read itself, and a concrete failure
    scenario.
-2. **Docs before code.** Read the project instructions and the reference docs for
-   touched modules before reading changed code.
+2. **Docs before code.** The standards subagent reads the reference docs for
+   touched modules end to end, before it reads changed code. That pass meets the
+   project's docs-first rule for this review. The orchestrator reads the doc
+   section that a candidate cites before it reads the candidate's code.
 3. **Reviewer output is candidate input.** No subagent verdict is final. Phase 6
    decides.
 4. **Severity comes from impact.** Agreement between reviewers raises confidence.
@@ -32,7 +39,8 @@ Target: `$ARGUMENTS`
    files. Never check out the PR in the user's working tree. Never create a local
    branch. Never run a command that writes to a production host. Phase 4 writes
    only to local containers and local databases, through the commands the project
-   documents.
+   documents. The one file the skill writes in a repository is the findings file
+   (Phase 8). The skill never commits that file.
 6. **Ask before a gated command.** When the project instructions require approval
    for a command, such as a production data sync, ask once before running it. Name
    what the command overwrites.
@@ -108,7 +116,8 @@ and `DIFF_FILE`.
    count of changed source lines separately from tests, docs, and migrations.
 3. **Layers.** Classify each changed file: API router, worker, domain, model or
    schema, migration, integration, test, doc, config or infrastructure, other.
-   Use the project's layout doc to map directories to layers.
+   Map directories to layers from the paths. Read only the layout section of the
+   project's documentation index when a path is ambiguous.
 4. **Blast radius.** For each changed non-test module, find its importers with
    Grep. Name the production entry points that reach it. Rate the radius:
    - CRITICAL: shared model, auth, payments, API contract, DB schema.
@@ -165,76 +174,45 @@ verdict.
 <paste the candidate finding format>
 ```
 
-## Phase 3 — Project standards pass (orchestrator)
+## Phase 3 — Launch the standards subagent (background)
 
-Run this pass while the adversarial reviewer works and while Phase 4's long steps
-run in the background. Finish it before you read any reviewer output, so
-reviewer findings do not bias it.
+Launch this agent right after Phase 2. Use the Agent tool with
+`subagent_type: general-purpose`, `model: "sonnet"` and
+`run_in_background: true`. The subagent works apart from the reviewers, so
+reviewer findings cannot bias it.
 
-### 3a. Load the standards
+Prompt:
 
-Read these sources in order:
+```
+You are the standards subagent. You review code. You do not change code.
 
-1. `CLAUDE.md` at the repository root, and any `CLAUDE.md` in a directory the diff
-   touches.
-2. `AGENTS.md`, and the documentation index that these files name.
-3. Every per-module reference doc for a module the diff touches, end to end.
-4. The docs those files link for architecture, change discipline, testing,
-   documentation, schema changes, and code review format.
-5. The memory files whose index description bears on review findings.
+Target: <TARGET>. Head: <HEAD_SHA>. Base: <BASE_REF>.
+The PR head is checked out at <REVIEW_ROOT>. Your working directory holds a
+different revision. Read every file from <REVIEW_ROOT>. Run git as
+`git -C <REVIEW_ROOT> ...`. The diff is saved at <DIFF_FILE>.
+Memory directory: <the orchestrator's memory directory, or "none">.
+Orchestration flag: <set | not set>.
+Scan leads: <the Phase 1 leads, one per line>.
 
-Write the Standards table: one row per rule, with its source `file:line`. Cover
-every category below. For a category the project does not define, write
-"no project rule found" and apply general practice.
+Read <absolute path of this skill's directory>/references/standards_pass.md and
+follow it.
+Do not edit files, commit, push, or post comments. Do not run containers,
+migrations, or tests.
+```
 
-| ID | Category | Extract |
-|---|---|---|
-| S1 | Layer boundaries | Which layer owns transactions, commits, HTTP errors, and business logic. Enforcement artifacts: ratchet baselines, sanctioned-exception lists, and who approves an exception. |
-| S2 | Function reuse | Rules against parallel implementations, the generalize-first rule, rename rules. |
-| S3 | Tests | When tests must ship, required test infrastructure, production-entry regression tests, rules against removing or weakening tests. |
-| S4 | Documentation | When docs must ship, which doc tree holds which content, spec and brief updates. |
-| S5 | Change safety | Deprecation policy, preservation maps, TODO policy, required review format and headings. |
-| S6 | Data and schema | Migration workflow, idempotency, append-only tables, DDL location, DB constraints. |
-| S7 | Execution | The full test command, the migration command, the container lifecycle commands, the procedure that provisions production-state data and its approval rule, the parallel-stack procedure for a worktree, and where release runbooks live. |
+**Execution sources.** Phase 4 needs the execution rules (standard S7) before
+the subagent returns. The orchestrator reads them itself: the commands section of
+the project instructions and the command reference doc it names. The
+orchestrator reads no other standards source.
 
-Read S7 first when Phase 1 set any execution scope, because Phase 4 needs it
-before the rest of this pass.
-
-### 3b. Check the diff against the standards
-
-Read every changed source file in full at `REVIEW_ROOT`. Read the callers of
-changed functions.
-
-- **S1 boundaries.** For each changed file in a boundary-governed layer, compare
-  it with `git show BASE_REF:<path>`. Record each net-new commit, HTTP error, or
-  business rule in the wrong layer. Record each change to an enforcement baseline
-  or sanctioned list, and whether the PR cites approval.
-- **S2 reuse.** For each new function, search for an existing function that
-  queries the same tables or performs the same operation. Grep for the key
-  table, column, and verb names. Record a parallel implementation, and name the
-  existing function. Record each renamed function or changed import alias.
-- **S3 tests.** Map each behavior change to the test that exercises it. Record
-  each behavior change with no test. Record each deleted, skipped, or narrowed
-  test, and whether the PR cites approval. When the orchestration flag is set,
-  require a test against the production entry point.
-- **S4 docs.** Map each behavior change to the reference doc for that surface.
-  Record each doc that now contradicts the code. Record each new doc in the wrong
-  tree.
-- **S5 change safety.** List every call that the diff removes from a router,
-  worker, scheduled job, queue consumer, or top-level orchestrator. For each
-  call, find the new production path, or record "none found". Record each new
-  TODO or FIXME line that the project policy forbids.
-- **S6 data and schema.** Check migrations against the project's migration
-  workflow. Check new worker writes for retry idempotency. Check DB constraints
-  in migrations, not only in ORM models.
-- **Scan leads.** Resolve each Phase 1 lead to a candidate or to "no issue".
-
-Write each result in the candidate format with ID prefix `STD-`.
+**Fallback.** If the subagent fails, follow
+[references/standards_pass.md](references/standards_pass.md) in the
+orchestrator. Record the run mode in the report.
 
 ## Phase 4 — Execute the PR (orchestrator)
 
-Start this phase as soon as Phase 2 launches. Run every long step (a database
-restore, a test suite) in the background, and continue Phase 3 while it runs.
+Start this phase as soon as Phase 3 launches. Run every long step (a database
+restore, a test suite) in the background, and start Phase 5 while it runs.
 Use the full commands that S7 records. Never substitute a shorthand the project
 marks unavailable.
 
@@ -340,7 +318,8 @@ Record the run mode in the report.
 
 ## Phase 6 — Validate every candidate
 
-Wait for the completion notification of the adversarial reviewer and of every
+Wait for the completion notification of the adversarial reviewer, of the
+standards subagent, and of every
 Phase 4 background step. Do not poll. If a reviewer failed, record it as
 "not run" with its error, and continue.
 
@@ -477,6 +456,25 @@ rating.
 In the overall sentence, state how many FIX findings are product findings and
 how many are Tooling findings.
 
+### The findings file
+
+Write the report to one Markdown file. A later session acts on that file alone,
+with no access to this conversation. Each finding therefore carries the code,
+the evidence, and the full fix plan.
+
+- **Directory:** `.github/docs/findings/` at the root of the user's checkout
+  (`git rev-parse --show-toplevel` in the session's working directory). Never
+  write inside a review worktree, because cleanup removes the worktree. Create the
+  directory when it is absent.
+- **Name:** `pr-<N>-<YYYY-MM-DD>.md`. For a branch with no PR, use
+  `<branch, with / replaced by ->-<YYYY-MM-DD>.md`. When the name exists, append
+  `-2`, `-3`, and so on.
+- **No commit.** Leave the file untracked, and edit no doc index for it.
+
+Write every FIX, PENDING, and QUESTION finding so that a session can execute it
+from the file alone: name the exact files, the test, the doc, and the command
+that proves the fix. An IGNORE finding needs only its claim and its evidence.
+
 Report template:
 
 ````markdown
@@ -485,8 +483,21 @@ Report template:
 **Overall: <rating>.** <One sentence: the deciding reason, with the product / Tooling FIX counts.>
 PR state: <open | merged — each FIX is follow-up-branch work>.
 Head `<short HEAD_SHA>` against `<BASE_REF>`. <files> files, +<added> / -<removed>.
-Reviewers: /code-review high (<subagent | inline | not run>), /adversarial-reviewer (<ran | not run>), standards pass (ran), execution (<ran | partial | not run>).
+Reviewers: /code-review high (<subagent | inline | not run>), /adversarial-reviewer (<ran | not run>), standards pass (<subagent | inline | not run>), execution (<ran | partial | not run>).
 Candidates: <raised> raised, <kept> kept, <discarded> discarded.
+Reviewed: <YYYY-MM-DD>. Findings file: `<absolute path of this file>`.
+
+### Revision brief
+- **Work branch:** <open PR: `<headRefName>`, checked out per the project's git
+  rules | merged PR: a new follow-up branch from `<baseRefName>`, created per the
+  project's git rules>.
+- **Reviewed head:** `<HEAD_SHA>`. When the work branch has moved past it, re-read
+  each cited location before you edit it.
+- **Order of work:** <F-numbers in the order to fix them, with each dependency>.
+- **Blocked on answers:** <the Intent Questions that block a finding, or "none">.
+- **Full verification:** `<the project's full test command>`, plus <each other
+  command a finding lists>.
+- **Instruction for a revision session:** `Read <this file>. Fix F<n> to F<m>.`
 
 ### Shape
 - **Purpose:** ...
@@ -525,7 +536,15 @@ Local state left: <database and its migration revision, stopped or started servi
 - **Failure scenario:** ...
 - **Validation:** <verdict>. Entry point: ... Guards checked: ... Execution: ... Base comparison: introduced.
 - **Sources:** CR-2, ADV-1, EXE-1
+- **Rule:** <the project rule or doc section that governs the fix, as `file:line`, or "none">
 - **Recommendation:** <the fix, in one to three sentences>
+- **Fix steps:**
+  1. <one change per step: the file, the function, and what changes>
+- **Files to change:** `path`, `path`
+- **Tests:** <the test to add or change, its file, and the scenario it pins>
+- **Docs:** <the doc to update and the section, or "none">
+- **Verify:** `<the full command>` -> <the result that proves the fix>
+- **Depends on:** <F-numbers or Intent Questions, or "none">
 
 <Order the findings: FIX critical, FIX warning, PENDING, QUESTION, IGNORE.>
 
@@ -551,7 +570,21 @@ findings by F-number. Do not repeat their text.>
 <Each check that the review could not run, the reason, and the approval that would unblock it.>
 
 Worktree: `<REVIEW_ROOT>` (kept for follow-up questions).
+
+### Revisions
+<One line per changed verdict or disposition. See "Answering follow-up questions".>
 ````
+
+### The chat summary
+
+After the file is written, the chat message holds only these parts. Do not
+repeat the findings in full.
+
+1. The overall line and the findings file path.
+2. The Strength assessment table.
+3. One line per finding: `F<n> · <disposition> · <severity> — <claim> (path:line)`.
+4. Each Intent Question in full, because the user must answer it.
+5. Each check from the Not verified section, in one line.
 
 ## Answering follow-up questions
 
@@ -570,6 +603,9 @@ When the user questions a finding after the report:
    evidence would change it.
 7. Record each change on one line:
    `Revised F3: FIX -> IGNORE. Evidence: <file:line>. Missed at: step 4.`
+8. Write each change into the findings file. Update the finding, the overall
+   rating, the Revision brief, and the dimension table. Append the step 7 line to
+   the Revisions section.
 
 A question is not evidence. Pushback alone never changes a verdict. New evidence
 always does.
@@ -587,3 +623,4 @@ git worktree prune
 
 Never remove `REVIEW_ROOT` when it is the user's checkout. Phase 4 does not
 restore the local database. Tell the user its final state before cleanup.
+Cleanup never deletes the findings file.

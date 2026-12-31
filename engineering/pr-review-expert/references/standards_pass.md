@@ -56,7 +56,9 @@ Read every changed source file in full. Read the callers of changed functions.
   TODO or FIXME line that the project policy forbids.
 - **S6 data and schema.** Check migrations against the project's migration
   workflow. Check new worker writes for retry idempotency. Check DB constraints
-  in migrations, not only in ORM models.
+  in migrations, not only in ORM models. A dated `.sql` file or a SQL runbook counts
+  as a migration. Check that its header or the PR names what depends on each changed
+  table, when the project requires that.
 - **Scan leads.** Resolve each lead that the prompt lists to a candidate or to
   "no issue".
 

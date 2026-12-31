@@ -54,6 +54,11 @@ Patterns are regular expressions. Select the sets for the languages in the diff.
 
 ## Alembic and SQL
 
+These patterns also apply to plain `.sql` files and SQL runbooks, commented-out
+statements included, because an operator may run those by hand.
+
+- `op\.(alter_column|rename_table|drop_\w+)|ALTER TABLE|RENAME (TABLE|COLUMN)|DROP (TABLE|VIEW|PROCEDURE|FUNCTION|TRIGGER)|\b(MODIFY|CHANGE)( COLUMN)?\b` —
+  a change to an existing object. Trace its dependents (Phase 1 step 11).
 - A migration file with status `M` in `git diff --name-status` — an edit to a
   migration already in history. Check against S6.
 - `op\.drop_table|op\.drop_column|DROP (TABLE|COLUMN)` — a destructive schema

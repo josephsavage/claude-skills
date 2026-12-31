@@ -139,7 +139,26 @@ and `DIFF_FILE`.
    missing or failing CI when project instructions or memory mark CI as
    non-gating.
 10. **Execution scope.** Record whether the PR adds a migration, ships a release
-    note or runbook, or changes deployment steps. Phase 4 uses these facts.
+    note or runbook, or changes deployment steps. Phase 4 uses these facts. A
+    migration is any file that changes the database structure: an Alembic revision,
+    a dated `.sql` file, a SQL runbook that an operator applies by hand, or a schema
+    snapshot.
+11. **Schema dependencies.** Run this step when the PR contains a migration in that
+    sense. List each table, column, index, view, and routine that the PR adds,
+    changes, renames, or drops. For each one that exists at `BASE_REF`, list what
+    uses it:
+    - views, procedures, functions, triggers, events, generated columns, CHECK
+      constraints, and foreign keys, in every database of the project. Follow a view
+      or routine to what uses it in turn, until nothing new appears.
+    - code: ORM models, raw SQL, table names passed as strings, and workers.
+    - readers outside the repository that the project docs name, such as an API or
+      dashboard. Record each one as "not searched" when its code is not available.
+    Use the project's dependency command when its instructions name one. Otherwise
+    search the schema files and query the production-structure database
+    (`pg_depend`, `information_schema.VIEWS`, `information_schema.ROUTINES`).
+    A Python import search does not find these. For each dependent, record why it
+    still works, or the statement in the PR that updates it. A dependent with
+    neither is a candidate with ID prefix `EXE-`.
 
 ## Phase 2 — Launch the adversarial reviewer (background)
 
@@ -235,7 +254,8 @@ cites the output lines as evidence.
    runbook: production's schema, data, and migration revision. Use the project's
    documented procedure, and follow rule 6. A database built only from the
    repository's migrations lacks every object production gained outside them, so
-   it cannot stand in for production.
+   it cannot stand in for production. When the project allows no production data,
+   use a structure-only export of production with made-up rows, and state its date.
 
 ### 4b. Rehearse the deployment
 
@@ -259,6 +279,15 @@ Run this step when the PR adds a migration. Upgrade to head, downgrade to
 production's revision, and upgrade again. Take a data fingerprint before and
 after each direction: row counts and aggregate sums for the tables the migration
 touches. A failed direction, or a fingerprint that changes, is a candidate.
+
+A SQL file or runbook with no downgrade gets this check instead: apply it to
+production's structure, and compare the result with the snapshot at `HEAD_SHA`. When
+it says that it is safe to rerun, apply it a second time. When it documents a
+rollback, run that too.
+
+In both cases, then exercise each dependent that Phase 1 step 11 lists: select from
+each view, and call each routine on made-up rows. MariaDB and MySQL accept a change
+that breaks a view or routine, and the error appears only at its next use.
 
 ### 4d. Run the tests
 
@@ -507,6 +536,8 @@ Reviewed: <YYYY-MM-DD>. Findings file: `<absolute path of this file>`.
 - **Tests / docs touched:** ...
 - **Orchestration flag:** <set | not set>
 - **Execution scope:** <migration | runbook | deployment steps | none>
+- **Schema dependencies:** <one line per changed object: each dependent, and why it
+  still works or what updates it | none | not searched: names>
 
 ### Strength assessment
 | Dimension | Rating | Evidence |
@@ -524,7 +555,8 @@ Reviewed: <YYYY-MM-DD>. Findings file: `<absolute path of this file>`.
 |---|---|---|---|
 | Production-state data | | | |
 | Deployment rehearsal | | | |
-| Migration round trip | | | |
+| Migration round trip, or SQL file on production's structure | | | |
+| Dependent views and routines exercised | | | |
 | Test suite at HEAD_SHA | | | |
 
 Local state left: <database and its migration revision, stopped or started services, checked-out commit>.
